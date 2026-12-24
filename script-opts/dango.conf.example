@@ -1,0 +1,33 @@
+# Copy this file to your mpv script-opts directory as `dango.conf`:
+#   Linux/macOS: ~/.config/mpv/script-opts/dango.conf
+#   Windows:     %APPDATA%\mpv\script-opts\dango.conf
+
+# Base URL of your Dango server (or full /api/v1/scrobble endpoint)
+server_url=http://localhost:8787
+
+# Personal API Token created in Dango (dango_tok_...)
+api_key=
+
+# Minimum playback percentage (0-100) before scrobbling
+watch_threshold=80
+
+# Minimum fraction of duration actively played (prevents accidental seek scrobbles)
+min_watched_ratio=0.50
+
+# Ignore videos shorter than this duration in seconds (openings, trailers, samples)
+min_duration=180
+
+# Ignore network streams (http://, https://, ytdl://, etc.)
+ignore_streams=yes
+
+# Show subtle OSD messages on scrobble/error
+osd_messages=yes
+
+# Base retry interval in seconds when Dango is unreachable
+retry_interval=60
+
+# Optional custom directory for queue/cache files (empty = mpv ~~state/dango)
+state_dir=
+
+# Path or binary name for curl
+curl_bin=curl

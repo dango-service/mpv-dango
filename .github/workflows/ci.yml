@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lua runtimes
+        run: sudo apt-get update && sudo apt-get install -y luajit lua5.4
+
+      - name: Run LuaJIT test suite
+        run: |
+          luajit tests/test_parser.lua scripts/dango
+          luajit tests/test_queue.lua scripts/dango
+          luajit tests/test_sidecar.lua scripts/dango
+
+      - name: Run Lua 5.4 test suite
+        run: |
+          lua5.4 tests/test_parser.lua scripts/dango
+          lua5.4 tests/test_queue.lua scripts/dango
+          lua5.4 tests/test_sidecar.lua scripts/dango

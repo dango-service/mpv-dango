@@ -1,0 +1,7 @@
+*.log
+.DS_Store
+Thumbs.db
+dango_queue.json
+dango_matches.json
+script-opts/dango.conf
+dist/

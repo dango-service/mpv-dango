@@ -1,0 +1,21 @@
+{
+  "title": "Frieren: Beyond Journey's End",
+  "media_type": "anime",
+  "season": 1,
+  "episode_offset": 0,
+  "identifiers": {
+    "anilist_id": 154587,
+    "mal_id": 52991,
+    "tvdb_id": 424536,
+    "tmdb_id": 209867
+  },
+  "seasons": {
+    "2": {
+      "episode_offset": -28,
+      "identifiers": {
+        "anilist_id": 182255,
+        "mal_id": 59978
+      }
+    }
+  }
+}
