@@ -238,4 +238,26 @@ test("protects movie sequel numbers and ignores SxxOP/SxxED/extras", function()
     check(jf_ids.tmdb_id == 438631 and jf_ids.imdb_id == "tt1160419", "expected Jellyfin tmdbid/imdbid tags")
 end)
 
+test("classifies anime movies and standalone OVAs with video_format", function()
+    local m1 = Parser.parse_media("/Anime/Look Back (2024) [1080p].mkv", nil, 3500)
+    check(m1.media_type == "anime" and m1.video_format == "movie" and m1.episode == nil and m1.year == 2024, "expected anime movie in /Anime/")
+
+    local m2 = Parser.parse_media("/Descargas/[SubsPlease] Look Back (2024) [1080p].mkv", nil, 3500)
+    check(m2.media_type == "anime" and m2.video_format == "movie", "expected anime movie via fansub tag")
+
+    local m3 = Parser.parse_media("/Movies/Spirited Away (2001) [anilist=199].mkv", nil, 7500)
+    check(m3.media_type == "anime" and m3.video_format == "movie" and m3.identifiers.anilist_id == 199, "expected anime movie via anilist id")
+
+    local ova = Parser.parse_media("/Anime/[Group] Standalone OVA (2024) [1080p].mkv", nil, 1500)
+    check(ova.media_type == "anime" and ova.video_format == "movie", "expected standalone anime OVA with video_format=movie")
+
+    local ep = Parser.parse_media("/Anime/[Group] Show - 01 [1080p].mkv", nil, 1420)
+    check(ep.media_type == "anime" and ep.video_format == "series" and ep.episode == 1, "expected anime series episode")
+
+    check(Parser.resolve_video_format("anime", nil, "movie", nil) == "movie")
+    check(Parser.resolve_video_format("anime", "series", "movie", nil) == "series")
+    check(Parser.resolve_video_format("show", nil, "movie", nil) == "series")
+    check(Parser.resolve_video_format("movie", nil, nil, nil) == "movie")
+end)
+
 print(string.format("All %d parser tests passed.", count))

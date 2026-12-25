@@ -45,6 +45,39 @@ function M.normalize_media_type(raw)
     return nil
 end
 
+function M.normalize_video_format(raw)
+    if type(raw) ~= "string" then
+        return nil
+    end
+    local lower = trim(raw):lower()
+    if lower == "movie" or lower == "film" then
+        return "movie"
+    elseif lower == "series" or lower == "tv" or lower == "show" then
+        return "series"
+    end
+    return nil
+end
+
+function M.resolve_video_format(media_type, explicit_format, parsed_format, episode)
+    if media_type == "movie" then
+        return "movie"
+    elseif media_type == "show" then
+        return "series"
+    elseif media_type == "anime" then
+        if explicit_format == "movie" or explicit_format == "series" then
+            return explicit_format
+        end
+        if not episode then
+            return "movie"
+        end
+        if parsed_format == "movie" or parsed_format == "series" then
+            return parsed_format
+        end
+        return "series"
+    end
+    return explicit_format or parsed_format
+end
+
 function M.is_stream_path(path)
     if type(path) ~= "string" or path == "" then
         return false
@@ -489,8 +522,12 @@ local function extract_season_from_title(title)
     return cleaned, season_num
 end
 
-local function detect_anime_hint(filename, path, has_fansub_tag)
-    if has_fansub_tag then
+local function has_anime_catalog_id(ids)
+    return type(ids) == "table" and (ids.anilist_id ~= nil or ids.mal_id ~= nil)
+end
+
+local function detect_strong_anime_hint(filename, path, has_fansub_tag, ids)
+    if has_fansub_tag or has_anime_catalog_id(ids) then
         return true
     end
     local lower_path = (path or ""):lower()
@@ -501,8 +538,18 @@ local function detect_anime_hint(filename, path, has_fansub_tag)
     if lower_file:match("%f[%w]vose%f[%W]")
         or lower_file:match("%f[%w]vostfr%f[%W]")
         or lower_file:match("%f[%w]fansub%f[%W]")
-        or lower_file:match("%f[%w]dual[%s%.%-_]?audio%f[%W]")
     then
+        return true
+    end
+    return false
+end
+
+local function detect_anime_hint(filename, path, has_fansub_tag, ids)
+    if detect_strong_anime_hint(filename, path, has_fansub_tag, ids) then
+        return true
+    end
+    local lower_file = (filename or ""):lower()
+    if lower_file:match("%f[%w]dual[%s%.%-_]?audio%f[%W]") then
         return true
     end
     return false
@@ -514,7 +561,7 @@ function M.parse_media(path, filename, duration)
         parsed_filename = filename
     end
 
-    local stem = (parsed_filename or ""):gsub("%.[^%.]+$", "")
+    local stem = (parsed_filename or ""):gsub("%.[^%./\\]+$", "")
     local has_fansub_tag = stem:match("^%s*%[[^%]]+%]") ~= nil
     local ids = M.extract_ids_from_text(path or "", {})
 
@@ -643,7 +690,8 @@ function M.parse_media(path, filename, duration)
     end
 
     local folder_season = M.is_season_folder(parent_folder)
-    local is_anime = detect_anime_hint(parsed_filename, path, has_fansub_tag)
+    local strong_anime = detect_strong_anime_hint(parsed_filename, path, has_fansub_tag, ids)
+    local is_anime = detect_anime_hint(parsed_filename, path, has_fansub_tag, ids)
 
     -- 5. Fallback trailing episode number: "Dandadan 07 (1080p)" (avoid movie sequels like "Big Hero 6" or "Toy Story 3")
     if not episode then
@@ -710,19 +758,23 @@ function M.parse_media(path, filename, duration)
     end
 
     local media_type
+    local video_format
     if episode then
         if is_anime or pattern_kind == "anime_dash" then
             media_type = "anime"
         else
             media_type = "show"
         end
+        video_format = "series"
         if not season then
             season = 1
         end
     else
-        media_type = "movie"
-        if duration and duration > 0 and duration < 2400 and is_anime then
+        video_format = "movie"
+        if strong_anime or (duration and duration > 0 and duration < 2400 and is_anime) then
             media_type = "anime"
+        else
+            media_type = "movie"
         end
     end
 
@@ -730,6 +782,7 @@ function M.parse_media(path, filename, duration)
         title = title,
         year = year,
         media_type = media_type,
+        video_format = video_format,
         season = season,
         episode = episode,
         fractional_episode = fractional_episode,
