@@ -15,6 +15,105 @@ local function new_empty_state()
     }
 end
 
+local function fnv1a_32_hex(s)
+    local h = 2166136261
+    for i = 1, #s do
+        local b = s:byte(i)
+        -- Pure Lua bitwise XOR (Lua 5.1 / LuaJIT compatible without bit32)
+        local x, p = 0, 1
+        local a, c = h, b
+        for _ = 1, 32 do
+            local ra, rc = a % 2, c % 2
+            if ra ~= rc then x = x + p end
+            a = (a - ra) / 2
+            c = (c - rc) / 2
+            p = p * 2
+        end
+        -- Multiply mod 2^32 using split 16-bit limbs to keep exact IEEE-754 double precision
+        local lo = x % 65536
+        local hi = (x - lo) / 65536
+        local mul_lo = lo * 16777619
+        local mul_hi = (hi * 16777619) % 65536
+        h = (mul_lo + mul_hi * 65536) % 4294967296
+    end
+    return string.format("%08x", h)
+end
+
+local function utf8_truncate(s, max_bytes)
+    if #s <= max_bytes then
+        return s
+    end
+    local cut = max_bytes
+    -- Walk back while landing on a UTF-8 continuation byte (10xxxxxx = 128..191)
+    while cut > 0 do
+        local b = s:byte(cut)
+        if not b or b < 128 or b >= 192 then
+            break
+        end
+        cut = cut - 1
+    end
+    -- If the byte at cut starts a multi-byte sequence that exceeds max_bytes, step before it
+    if cut > 0 then
+        local b = s:byte(cut)
+        local seq_len = 1
+        if b >= 240 then
+            seq_len = 4
+        elseif b >= 224 then
+            seq_len = 3
+        elseif b >= 192 then
+            seq_len = 2
+        end
+        if cut + seq_len - 1 > max_bytes then
+            cut = cut - 1
+        end
+    end
+    return s:sub(1, cut)
+end
+
+function M.build_occurrence_id(now, label)
+    local clean = tostring(label or "item"):gsub("[%z\1-\31\127]", " ")
+    local prefix = string.format("mpv:%d:", tonumber(now) or 0)
+    local full = prefix .. clean
+    if #full <= 256 then
+        return full
+    end
+    local hash = fnv1a_32_hex(clean)
+    local budget = 256 - #prefix - 9 -- ":" + 8 hex chars
+    if budget <= 0 then
+        return string.sub(prefix .. hash, 1, 256)
+    end
+    return prefix .. utf8_truncate(clean, budget) .. ":" .. hash
+end
+
+local function read_valid_disk_state(queue_path, deps)
+    if not queue_path or queue_path == "" or not deps or type(deps.read_file) ~= "function" then
+        return nil
+    end
+    local raw = deps.read_file(queue_path)
+    if not raw or raw == "" then
+        return nil
+    end
+    local ok, decoded = pcall(deps.json_decode, raw)
+    if not ok or type(decoded) ~= "table" or type(decoded.queue) ~= "table" then
+        return nil
+    end
+    return decoded
+end
+
+function M.reload_into(queue_path, state, deps)
+    local disk = read_valid_disk_state(queue_path, deps)
+    if not disk then
+        return false
+    end
+    state.version = disk.version or 1
+    state.queue = disk.queue
+    state.retry_count = tonumber(disk.retry_count) or 0
+    state.next_retry_at = tonumber(disk.next_retry_at) or 0
+    state.last_error = type(disk.last_error) == "string" and disk.last_error or ""
+    state.last_sync_at = tonumber(disk.last_sync_at) or 0
+    return true
+end
+
 function M.load(queue_path, deps)
     if not queue_path or queue_path == "" then
         return new_empty_state()
@@ -55,11 +154,51 @@ local function same_media_payload(a, b)
     end
     return a.title == b.title
         and a.media_type == b.media_type
+        and a.video_format == b.video_format
         and a.season == b.season
         and a.episode == b.episode
 end
 
+local function same_queue_entry(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then
+        return false
+    end
+    local a_occ = a.payload and a.payload.occurrence_id
+    local b_occ = b.payload and b.payload.occurrence_id
+    if a_occ and b_occ and a_occ == b_occ then
+        return true
+    end
+    local same_file = (a.file_path and b.file_path and a.file_path == b.file_path)
+        or (not a.file_path and not b.file_path)
+    return same_file and same_media_payload(a.payload, b.payload)
+end
+
+local function merge_disk_entries(state, queue_path, deps, skip_entry)
+    local disk = read_valid_disk_state(queue_path, deps)
+    if not disk then
+        return
+    end
+    for _, disk_item in ipairs(disk.queue) do
+        if not (skip_entry and same_queue_entry(disk_item, skip_entry)) then
+            local found = false
+            for _, mem_item in ipairs(state.queue) do
+                if same_queue_entry(mem_item, disk_item) then
+                    found = true
+                    break
+                end
+            end
+            if not found then
+                table.insert(state.queue, disk_item)
+            end
+        end
+    end
+    table.sort(state.queue, function(a, b)
+        return (tonumber(a.queued_at) or 0) < (tonumber(b.queued_at) or 0)
+    end)
+end
+
 function M.enqueue(queue_path, state, file_path, payload, force, deps)
+    merge_disk_entries(state, queue_path, deps, nil)
     local now = deps.now()
     local replacement_idx
     for idx, item in ipairs(state.queue) do
@@ -120,11 +259,13 @@ function M.count_pending(state)
 end
 
 function M.retry_rejected(queue_path, state, deps)
+    merge_disk_entries(state, queue_path, deps, nil)
     local reset = 0
     for _, item in ipairs(state.queue) do
         if item.rejected then
             item.rejected = nil
             item.last_error = nil
+            item.refresh_sidecar = true
             reset = reset + 1
         end
     end
@@ -140,18 +281,26 @@ end
 function M.classify_response(http_code, body, json_decode)
     local code = tonumber(http_code)
     if code and code >= 200 and code < 300 then
-        if body and body ~= "" and json_decode then
-            local ok, decoded = pcall(json_decode, body)
-            if ok and type(decoded) == "table" then
-                if decoded.status == "queued" or decoded.ok == true or decoded.accepted == true then
-                    return "success", nil
-                end
-                if decoded.status and decoded.status ~= "queued" then
-                    return "rejected", "Unexpected status: " .. tostring(decoded.status)
-                end
-            end
+        if not body or body == "" then
+            return "transient", string.format("HTTP %d: empty response body", code)
         end
-        return "success", nil
+        if type(json_decode) ~= "function" then
+            return "transient", string.format("HTTP %d: missing JSON decoder", code)
+        end
+        local ok, decoded = pcall(json_decode, body)
+        if not ok or type(decoded) ~= "table" then
+            return "transient", string.format("HTTP %d: non-JSON response: %s", code, tostring(body))
+        end
+        if decoded.status == "queued" or decoded.status == "unchanged" or decoded.ok == true or decoded.accepted == true then
+            return "success", nil
+        end
+        if decoded.status == "partial" then
+            return "transient", string.format("HTTP %d: partial queue acceptance: %s", code, tostring(body))
+        end
+        if decoded.status and decoded.status ~= "queued" then
+            return "rejected", "Unexpected status: " .. tostring(decoded.status)
+        end
+        return "transient", string.format("HTTP %d: unconfirmed response: %s", code, tostring(body))
     end
 
     if code == 401 or code == 403 then
@@ -177,6 +326,7 @@ function M.apply_result(queue_path, state, entry_index, kind, detail, deps)
         if entry then
             table.remove(state.queue, entry_index)
         end
+        merge_disk_entries(state, queue_path, deps, entry)
         state.retry_count = 0
         state.next_retry_at = 0
         state.last_error = ""
@@ -193,11 +343,13 @@ function M.apply_result(queue_path, state, entry_index, kind, detail, deps)
             entry.rejected = true
             entry.last_error = msg
         end
+        merge_disk_entries(state, queue_path, deps, entry)
         M.save(queue_path, state, deps)
         return false
     end
 
     -- transient or auth_error: keep item in queue and back off.
+    merge_disk_entries(state, queue_path, deps, nil)
     state.retry_count = math.min((state.retry_count or 0) + 1, 6)
     local backoff = math.min(300, 5 * (2 ^ state.retry_count))
     state.next_retry_at = now + backoff
