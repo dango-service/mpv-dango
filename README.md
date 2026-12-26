@@ -37,7 +37,7 @@ irm https://raw.githubusercontent.com/dango-service/mpv-dango/HEAD/install.ps1 |
 Then edit `%APPDATA%\mpv\script-opts\dango.conf` with your `server_url` and `api_key`.
 
 > Note: `mpv-dango` only uses `curl` (preinstalled on Linux, macOS, and Windows 10/11). No `ffmpeg` or external daemon is required.
-> You can override the target directory with `MPV_CONFIG_DIR` or install a specific branch/tag with `MPV_DANGO_REF` (e.g. `v0.1.0` or `develop`).
+> You can override the target directory with `MPV_CONFIG_DIR` or install a specific branch/tag with `MPV_DANGO_REF` (e.g. `v0.1.1` or `develop`).
 
 ### Local / Manual Install
 

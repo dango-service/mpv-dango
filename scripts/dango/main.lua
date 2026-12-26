@@ -22,7 +22,7 @@ local Parser = require("dango_parser")
 local Sidecar = require("dango_sidecar")
 local Queue = require("dango_queue")
 
-local USER_AGENT = "mpv-dango/0.1.0"
+local USER_AGENT = "mpv-dango/0.1.1"
 local HTTP_MARKER = "__DANGO_HTTP_STATUS__:"
 
 local opts = {
