@@ -102,6 +102,10 @@ local function apply_sidecar_table(ctx, data, season_hint)
     if mt then
         ctx.media_type = mt
     end
+    local vf = Parser.normalize_video_format(data.video_format)
+    if vf then
+        ctx.video_format = vf
+    end
     local season = parse_int(data.season)
     if season and season >= 0 then
         ctx.season = season
@@ -143,7 +147,7 @@ end
 
 function M.resolve_for_file(file_path, parsed_season, deps)
     local dir, parent_name, _ = Parser.folder_names(file_path or "")
-    local stem = (file_path or ""):gsub("%.[^%.]+$", "")
+    local stem = (file_path or ""):gsub("%.[^%./\\]+$", "")
     local season_hint = parsed_season or Parser.is_season_folder(parent_name)
 
     local ctx = {
@@ -223,6 +227,9 @@ function M.write_folder_sidecar(dir, entry, deps)
         media_type = entry.media_type,
         identifiers = entry.identifiers or {},
     }
+    if entry.video_format ~= nil and entry.video_format ~= "" then
+        out.video_format = entry.video_format
+    end
     if entry.season ~= nil then
         out.season = entry.season
     end

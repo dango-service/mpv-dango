@@ -17,23 +17,33 @@ Local video scrobbler plugin for **mpv** that syncs anime, TV series, and movies
 ### Linux / macOS
 
 ```sh
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/dango-service/mpv-dango/HEAD/install.sh | sh
 ```
 
 Then edit `~/.config/mpv/script-opts/dango.conf` with your `server_url` and `api_key`.
 
+### Windows (CMD)
+
+```bat
+powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/dango-service/mpv-dango/HEAD/install.ps1 | iex"
+```
+
 ### Windows (PowerShell)
 
 ```powershell
-.\install.ps1
+irm https://raw.githubusercontent.com/dango-service/mpv-dango/HEAD/install.ps1 | iex
 ```
 
 Then edit `%APPDATA%\mpv\script-opts\dango.conf` with your `server_url` and `api_key`.
 
-### Manual Install
+> Note: `mpv-dango` only uses `curl` (preinstalled on Linux, macOS, and Windows 10/11). No `ffmpeg` or external daemon is required.
+> You can override the target directory with `MPV_CONFIG_DIR` or install a specific branch/tag with `MPV_DANGO_REF` (e.g. `v0.1.1` or `develop`).
 
-1. Copy `scripts/dango/` into your mpv `scripts/` folder (`~/.config/mpv/scripts/dango` or `%APPDATA%\mpv\scripts\dango`).
-2. Copy `script-opts/dango.conf.example` to `script-opts/dango.conf` and set `server_url` and `api_key`.
+### Local / Manual Install
+
+1. Run `./install.sh` (Linux/macOS) or `.\install.ps1` (Windows) from a cloned checkout, **or**
+2. Copy `scripts/dango/` into your mpv `scripts/` folder (`~/.config/mpv/scripts/dango` or `%APPDATA%\mpv\scripts\dango`).
+3. Copy `script-opts/dango.conf.example` to `script-opts/dango.conf` and set `server_url` and `api_key`.
 
 ## Identifying Series & Movies (`dango.json`)
 

@@ -22,7 +22,7 @@ local Parser = require("dango_parser")
 local Sidecar = require("dango_sidecar")
 local Queue = require("dango_queue")
 
-local USER_AGENT = "mpv-dango/0.1.0"
+local USER_AGENT = "mpv-dango/0.1.1"
 local HTTP_MARKER = "__DANGO_HTTP_STATUS__:"
 
 local opts = {
@@ -79,15 +79,53 @@ local function read_file_text(path)
     return content
 end
 
+math.randomseed(os.time() + math.floor(os.clock() * 1000))
+
 local function write_file_text(path, content)
-    local f, err = io.open(path, "wb")
+    local tmp = string.format("%s.tmp.%d.%d", path, os.time(), math.random(100000, 999999))
+    local f, err = io.open(tmp, "wb")
     if not f then
-        msg.warn("Failed to write file " .. tostring(path) .. ": " .. tostring(err))
+        msg.warn("Failed to write temp file " .. tostring(tmp) .. ": " .. tostring(err))
         return false
     end
-    f:write(content)
-    f:close()
+    local ok_w, write_err = f:write(content)
+    local ok_c, close_err = f:close()
+    if not ok_w or not ok_c then
+        os.remove(tmp)
+        msg.warn("Failed to write file " .. tostring(path) .. ": " .. tostring(write_err or close_err))
+        return false
+    end
+    local ok_r = os.rename(tmp, path)
+    if not ok_r then
+        os.remove(path)
+        ok_r = os.rename(tmp, path)
+    end
+    if not ok_r then
+        os.remove(tmp)
+        msg.warn("Failed to rename temp file to " .. tostring(path))
+        return false
+    end
     return true
+end
+
+local function escape_curl_config_value(val)
+    local s = tostring(val or "")
+    s = s:gsub("\\", "\\\\")
+    s = s:gsub('"', '\\"')
+    s = s:gsub("\r", "\\r")
+    s = s:gsub("\n", "\\n")
+    s = s:gsub("\t", "\\t")
+    return s
+end
+
+local function build_curl_config(api_key, body)
+    local lines = {
+        'header = "Authorization: Bearer ' .. escape_curl_config_value(trim(api_key)) .. '"',
+    }
+    if body ~= nil then
+        lines[#lines + 1] = 'data-raw = "' .. escape_curl_config_value(body) .. '"'
+    end
+    return table.concat(lines, "\n") .. "\n"
 end
 
 local function ensure_dir(dir)
@@ -214,7 +252,7 @@ local function has_per_file_sidecar(sources, file_path)
     if type(sources) ~= "table" or not file_path then
         return false
     end
-    local stem = file_path:gsub("%.[^%.]+$", "")
+    local stem = file_path:gsub("%.[^%./\\]+$", "")
     local expected = stem .. ".json"
     for _, src in ipairs(sources) do
         if src == expected then
@@ -248,9 +286,9 @@ local function build_current_context()
 
     local dir, parent_name = Parser.folder_names(path)
     local cached = nil
-    if parsed.media_type ~= "movie" and not is_generic_folder(parent_name) then
+    if parsed.media_type ~= "movie" and parsed.video_format ~= "movie" and not is_generic_folder(parent_name) then
         cached = Sidecar.lookup_match(matches_cache, dir)
-        if cached and cached.media_type == "movie" then
+        if cached and (cached.media_type == "movie" or cached.video_format == "movie") then
             cached = nil
         end
     end
@@ -278,7 +316,12 @@ local function build_current_context()
         ids[k] = v
     end
 
-    if parsed.fractional_episode and not sidecar.episode_offset then
+    if media_type == "movie" and not sidecar.media_type and (ids.anilist_id or ids.mal_id) then
+        media_type = "anime"
+    end
+    local video_format = Parser.resolve_video_format(media_type, sidecar.video_format, parsed.video_format, episode)
+
+    if parsed.fractional_episode and not sidecar.episode_offset and video_format ~= "movie" then
         return nil, "fractional_episode"
     end
 
@@ -291,6 +334,7 @@ local function build_current_context()
         title = title,
         year = parsed.year,
         media_type = media_type,
+        video_format = video_format,
         season = season,
         episode = episode,
         identifiers = ids,
@@ -305,16 +349,19 @@ local function build_scrobble_payload(ctx)
     local payload = {
         title = ctx.title,
         media_type = ctx.media_type,
-        occurrence_id = string.format("mpv:%d:%s", now, tostring(ctx.filename or ctx.title)),
+        occurrence_id = Queue.build_occurrence_id(now, ctx.filename or ctx.title),
     }
     if ctx.year and ctx.year > 0 then
         payload.year = ctx.year
     end
-    if ctx.media_type == "movie" then
+    if ctx.media_type == "movie" or ctx.video_format == "movie" then
         payload.video_format = "movie"
         payload.season = 1
         payload.episode = 1
     else
+        if ctx.video_format == "series" then
+            payload.video_format = "series"
+        end
         if ctx.season and ctx.season >= 0 then
             payload.season = ctx.season
         end
@@ -363,6 +410,7 @@ flush_queue = function(silent)
     if is_flushing then
         return
     end
+    Queue.reload_into(queue_path, queue_state, deps)
     local _, sendable, rejected = Queue.count_pending(queue_state)
     if sendable == 0 then
         if not silent then
@@ -393,17 +441,60 @@ flush_queue = function(silent)
         return
     end
 
-    -- Refresh identifiers from dango.json / path if missing before sending
-    if entry.file_path and entry.payload and not Sidecar.has_identifiers(entry.payload.identifiers) then
+    -- Refresh metadata and identifiers from dango.json / path on retry or when IDs are missing
+    if entry.file_path and entry.payload and (entry.refresh_sidecar or not Sidecar.has_identifiers(entry.payload.identifiers)) then
         local refreshed_sidecar = Sidecar.resolve_for_file(entry.file_path, entry.payload.season, deps)
         local path_ids = Parser.extract_ids_from_text(entry.file_path, {})
         local merged_ids = {}
+        if type(entry.payload.identifiers) == "table" then
+            for k, v in pairs(entry.payload.identifiers) do merged_ids[k] = v end
+        end
         for k, v in pairs(path_ids) do merged_ids[k] = v end
         for k, v in pairs(refreshed_sidecar.identifiers or {}) do merged_ids[k] = v end
+        local modified = false
+        if entry.refresh_sidecar then
+            entry.refresh_sidecar = nil
+            modified = true
+        end
         if Sidecar.has_identifiers(merged_ids) then
             entry.payload.identifiers = merged_ids
-            if refreshed_sidecar.title then entry.payload.title = refreshed_sidecar.title end
-            if refreshed_sidecar.media_type then entry.payload.media_type = refreshed_sidecar.media_type end
+            modified = true
+        end
+        if refreshed_sidecar.title then
+            entry.payload.title = refreshed_sidecar.title
+            modified = true
+        end
+        if refreshed_sidecar.media_type then
+            entry.payload.media_type = refreshed_sidecar.media_type
+            modified = true
+        end
+        if refreshed_sidecar.video_format == "movie" then
+            entry.payload.video_format = "movie"
+            entry.payload.season = 1
+            entry.payload.episode = 1
+            modified = true
+        elseif refreshed_sidecar.video_format == "series" then
+            entry.payload.video_format = "series"
+            modified = true
+        end
+        local is_movie = (entry.payload.media_type == "movie" or entry.payload.video_format == "movie")
+        if not is_movie then
+            if refreshed_sidecar.season and refreshed_sidecar.season >= 0 then
+                entry.payload.season = refreshed_sidecar.season
+                modified = true
+            end
+            if refreshed_sidecar.episode_offset then
+                local reparsed = Parser.parse_media(entry.file_path, nil, 0)
+                if reparsed and reparsed.episode then
+                    local next_ep = reparsed.episode + refreshed_sidecar.episode_offset
+                    if next_ep > 0 then
+                        entry.payload.episode = next_ep
+                        modified = true
+                    end
+                end
+            end
+        end
+        if modified then
             Queue.save(queue_path, queue_state, deps)
         end
     end
@@ -422,18 +513,17 @@ flush_queue = function(silent)
         playback_only = false,
         capture_stdout = true,
         capture_stderr = true,
-        stdin_data = encoded_body,
+        stdin_data = build_curl_config(opts.api_key, encoded_body),
         args = {
             opts.curl_bin,
             "-sS",
             "-m", "10",
             "-X", "POST",
+            "-K", "-",
             "-H", "Accept: application/json",
             "-H", "Content-Type: application/json",
-            "-H", "Authorization: Bearer " .. trim(opts.api_key),
             "-H", "User-Agent: " .. USER_AGENT,
             "-w", "\n" .. HTTP_MARKER .. "%{http_code}",
-            "--data-binary", "@-",
             endpoint,
         },
     }, function(success, result, cb_err)
@@ -453,7 +543,9 @@ flush_queue = function(silent)
         if ok then
             local p = entry.payload
             local label = p.title or "item"
-            if p.episode then
+            if p.media_type == "movie" or p.video_format == "movie" then
+                label = label .. " (Movie)"
+            elseif p.episode then
                 label = string.format("%s S%02dE%02d", label, p.season or 1, p.episode)
             end
             msg.info("Synced: " .. label)
@@ -461,10 +553,11 @@ flush_queue = function(silent)
                 osd("Synced: " .. label, 3)
             end
             -- Cache successful folder match only for dedicated series/anime folders (never movies or generic roots like Downloads).
-            if entry.file_path and p.media_type ~= "movie" and type(p.identifiers) == "table" and Sidecar.has_identifiers(p.identifiers) then
+            if entry.file_path and p.media_type ~= "movie" and p.video_format ~= "movie" and type(p.identifiers) == "table" and Sidecar.has_identifiers(p.identifiers) then
                 local dir, parent_name = Parser.folder_names(entry.file_path)
                 local sidecar_check = Sidecar.resolve_for_file(entry.file_path, p.season, deps)
                 if dir ~= "" and not is_generic_folder(parent_name) and not has_per_file_sidecar(sidecar_check.sources, entry.file_path) then
+                    matches_cache = Sidecar.load_matches(matches_path, deps)
                     Sidecar.save_match(matches_path, matches_cache, dir, {
                         title = p.title,
                         media_type = p.media_type,
@@ -501,7 +594,8 @@ local function enqueue_current(force, reason)
     if not session.active then
         return false
     end
-    if force or not session.ctx then
+    local live_duration = mp.get_property_number("duration", 0) or 0
+    if force or not session.ctx or ((session.ctx.duration or 0) <= 0 and live_duration > 0) then
         local ctx, err_reason = build_current_context()
         if not ctx then
             if force then
@@ -521,7 +615,8 @@ local function enqueue_current(force, reason)
         end
         return false
     end
-    if ctx.media_type ~= "movie" and (not ctx.episode or ctx.episode <= 0) then
+    local is_movie_playback = (ctx.media_type == "movie" or ctx.video_format == "movie")
+    if not is_movie_playback and (not ctx.episode or ctx.episode <= 0) then
         if force then
             osd("Could not detect episode number", 3)
         end
@@ -532,7 +627,7 @@ local function enqueue_current(force, reason)
     local added, status = Queue.enqueue(queue_path, queue_state, ctx.path, payload, force, deps)
     if added then
         session.scrobbled = true
-        msg.info(string.format("Queued (%s): %s (%s)", tostring(reason), ctx.title, tostring(ctx.episode or "movie")))
+        msg.info(string.format("Queued (%s): %s (%s)", tostring(reason), ctx.title, is_movie_playback and "movie" or tostring(ctx.episode)))
         flush_queue(not force)
         return true
     elseif force then
@@ -604,12 +699,13 @@ mp.register_event("file-loaded", function()
     else
         session.ctx = ctx
         session.dir = ctx.dir
+        local ep_label = (ctx.media_type == "movie" or ctx.video_format == "movie") and "Movie"
+            or string.format("S%sE%s", tostring(ctx.season or "-"), tostring(ctx.episode or "-"))
         msg.info(string.format(
-            "Detected: %s | type=%s | S%sE%s | sidecar=%s",
+            "Detected: %s | type=%s | %s | sidecar=%s",
             tostring(ctx.title),
             tostring(ctx.media_type),
-            tostring(ctx.season or "-"),
-            tostring(ctx.episode or "-"),
+            ep_label,
             tostring(ctx.has_sidecar)
         ))
     end
@@ -639,6 +735,7 @@ mp.add_key_binding("Ctrl+u", "dango-scrobble-now", function()
 end)
 
 mp.add_key_binding("Ctrl+Alt+u", "dango-sync-queue", function()
+    Queue.reload_into(queue_path, queue_state, deps)
     local reset = Queue.retry_rejected(queue_path, queue_state, deps)
     if reset > 0 then
         osd("Retrying " .. tostring(reset) .. " rejected item(s)...", 2)
@@ -675,7 +772,7 @@ mp.add_key_binding("Alt+d", "dango-show-status", function()
         end
     end
     local id_str = #id_parts > 0 and table.concat(id_parts, ", ") or "none (add dango.json if needed)"
-    local ep_str = ctx.media_type == "movie" and "Movie"
+    local ep_str = (ctx.media_type == "movie" or ctx.video_format == "movie") and "Movie"
         or string.format("S%02dE%02d", ctx.season or 1, ctx.episode or 0)
     local line = string.format(
         "%s (%s) [%s]\nIDs: %s\nScrobbled: %s | Queue: %d (%d rejected)",
@@ -701,12 +798,13 @@ mp.add_key_binding("Ctrl+Alt+t", "dango-test-connection", function()
         playback_only = false,
         capture_stdout = true,
         capture_stderr = true,
+        stdin_data = build_curl_config(opts.api_key, nil),
         args = {
             opts.curl_bin,
             "-sS",
             "-m", "8",
+            "-K", "-",
             "-H", "Accept: application/json",
-            "-H", "Authorization: Bearer " .. trim(opts.api_key),
             "-H", "User-Agent: " .. USER_AGENT,
             "-w", "\n" .. HTTP_MARKER .. "%{http_code}",
             url,

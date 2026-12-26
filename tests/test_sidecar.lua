@@ -70,4 +70,36 @@ test("per-file json overrides folder dango.json", function()
     check(ctx.identifiers.anilist_id == 200, "expected OVA anilist_id override")
 end)
 
+test("normalizes video_format in folder and per-file sidecars", function()
+    fixtures["/Anime/Movies/dango.json"] = [[{
+        title = "Default Movie",
+        media_type = "anime",
+        video_format = "film",
+        identifiers = { anilist_id = 300 }
+    }]]
+    fixtures["/Anime/Movies/Special.json"] = [[{
+        title = "Special Series",
+        video_format = "series",
+        identifiers = { anilist_id = 301 }
+    }]]
+
+    local movie_ctx = Sidecar.resolve_for_file("/Anime/Movies/Movie.mkv", nil, deps)
+    check(movie_ctx.video_format == "movie" and movie_ctx.media_type == "anime", "expected film normalized to movie")
+
+    local override_ctx = Sidecar.resolve_for_file("/Anime/Movies/Special.mkv", nil, deps)
+    check(override_ctx.video_format == "series" and override_ctx.identifiers.anilist_id == 301, "expected per-file video_format=series override")
+end)
+
+test("extensionless file inside dotted directory does not load parent json", function()
+    fixtures["/media/Show.json"] = [[{
+        title = "WRONG PARENT MATCH",
+        media_type = "movie",
+        identifiers = { tmdb_id = 999 }
+    }]]
+
+    local ctx = Sidecar.resolve_for_file("/media/Show.2024/episode01", nil, deps)
+    check(ctx.title == nil and ctx.identifiers.tmdb_id == nil, "must not strip directory extension across /")
+    check(#ctx.sources == 0, "expected no sidecar sources matched")
+end)
+
 print(string.format("All %d sidecar tests passed.", count))
