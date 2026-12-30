@@ -702,7 +702,7 @@ function M.parse_media(path, filename, duration)
             local is_padded = (#e6 >= 2)
             local has_series_context = has_fansub_tag or is_anime or (folder_season ~= nil)
             local is_long_movie = duration and duration >= 3900
-            if num and num > 0 and num < 1900 and not stripped:match("%(" .. e6 .. "%)$") then
+            if num and (num > 0 or (num == 0 and is_padded and has_series_context)) and num < 1900 and not stripped:match("%(" .. e6 .. "%)$") then
                 if (is_padded and not (is_long_movie and not has_series_context))
                     or (has_series_context and (not is_long_movie or num >= 10))
                     or (duration and duration > 0 and duration < 3900 and num >= 10)

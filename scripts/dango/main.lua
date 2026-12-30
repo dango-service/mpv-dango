@@ -304,16 +304,21 @@ local function build_current_context()
     end
 
     local ids = {}
-    for k, v in pairs(parsed.identifiers or {}) do
-        ids[k] = v
-    end
-    if cached and type(cached.identifiers) == "table" then
-        for k, v in pairs(cached.identifiers) do
+    if Sidecar.has_identifiers(sidecar.identifiers) then
+        -- When dango.json explicitly declares identifiers (e.g. Specials/dango.json),
+        -- do not mix in stale tvdb/tmdb/imdb IDs from filename tags or folder cache.
+        for k, v in pairs(sidecar.identifiers) do
             ids[k] = v
         end
-    end
-    for k, v in pairs(sidecar.identifiers or {}) do
-        ids[k] = v
+    else
+        for k, v in pairs(parsed.identifiers or {}) do
+            ids[k] = v
+        end
+        if cached and type(cached.identifiers) == "table" then
+            for k, v in pairs(cached.identifiers) do
+                ids[k] = v
+            end
+        end
     end
 
     if media_type == "movie" and not sidecar.media_type and (ids.anilist_id or ids.mal_id) then
